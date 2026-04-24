@@ -1,0 +1,153 @@
+import os
+import json
+import mysql.connector
+import re
+import time
+from datetime import datetime, timedelta
+import schedule
+
+# === CONFIG ===
+FOLDER_PATH = r"\\172.31.14.180\C$\Users\Administrator\Desktop\Projects\masv_downloader\download_meta"
+
+mysql_host = "172.31.14.60"
+mysql_user = "Roney"
+mysql_password = "fdsdgfdg5285&*("
+mysql_database = "adlytics"
+
+TS_REGEX = re.compile(r"(\d{12})")  # Extract datetime from filename
+
+
+def extract_dt_from_filename(filename):
+    m = TS_REGEX.search(filename)
+    if not m:
+        return None
+    try:
+        return datetime.strptime(m.group(1), "%Y%m%d%H%M")
+    except Exception:
+        return None
+
+
+def get_mysql_conn():
+    return mysql.connector.connect(
+        host=mysql_host,
+        user=mysql_user,
+        password=mysql_password,
+        database=mysql_database
+    )
+
+
+def process_recent_files():
+    print("\n=== Running MASV JSON Scan ===", datetime.now())
+
+    cutoff = datetime.now() - timedelta(days=3)
+
+    recent = []
+    try:
+        for name in os.listdir(FOLDER_PATH):
+            if not name.lower().endswith(".json"):
+                continue
+            dt = extract_dt_from_filename(name)
+            if dt and dt >= cutoff:
+                recent.append((dt, name))
+    except Exception as e:
+        print("Error listing folder:", e)
+        return
+
+    if not recent:
+        print("No recent files within 3 days.")
+        return
+
+    recent.sort(key=lambda t: t[0], reverse=True)
+
+    try:
+        conn = get_mysql_conn()
+        cursor = conn.cursor()
+    except Exception as e:
+        print("MySQL connection error:", e)
+        return
+
+    try:
+        cursor.execute("SELECT COALESCE(MAX(id), 0) FROM Upload_Masv_log")
+        last_id = cursor.fetchone()[0]
+    except Exception as e:
+        print("Failed to fetch last id:", e)
+        cursor.close()
+        conn.close()
+        return
+
+    inserted = 0
+
+    for file_dt, filename in recent:
+
+        # Duplicate check by dt only
+        try:
+            cursor.execute("SELECT COUNT(*) FROM Upload_Masv_log WHERE dt = %s",
+                           (file_dt.strftime("%Y-%m-%d %H:%M:%S"),))
+            if cursor.fetchone()[0] > 0:
+                print("Already inserted (by dt):", filename)
+                continue
+        except Exception as e:
+            print("DB error checking duplicate dt for", filename, ":", e)
+            continue
+
+        full_path = os.path.join(FOLDER_PATH, filename)
+
+        try:
+            with open(full_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception as e:
+            print("Bad JSON:", filename, ":", e)
+            continue
+
+        sender = data.get("sender email", "")
+        order_number = data.get("Adstream Order Number", "")
+        advertiser = data.get("Advertiser", "")
+        brand = data.get("Brand", "")
+        campaign = data.get("Campaign", "")
+
+        last_id += 1
+
+        insert_sql = """
+            INSERT INTO Upload_Masv_log
+            (id, sender, order_number, flightcode, advertiser, brand, campaign, type, duration, dt)
+             VALUES (%s, %s, %s, '', %s, %s, %s, NULL, NULL, %s)
+        """
+
+        try:
+            cursor.execute(insert_sql, (
+                last_id,
+                sender,
+                order_number,
+                advertiser,
+                brand,
+                campaign,
+                file_dt.strftime("%Y-%m-%d %H:%M:%S")
+            ))
+            conn.commit()
+            inserted += 1
+            print("Inserted:", filename)
+
+        except Exception as e:
+            print("Insert failed for", filename, ":", e)
+
+    cursor.close()
+    conn.close()
+    print(f"=== Done. Inserted {inserted} new file(s). ===\n")
+
+
+# -------------------------
+#       SCHEDULER
+# -------------------------
+
+if __name__ == "__main__":
+    # Run once immediately on startup
+    process_recent_files()
+
+    # Then every 1 hour
+    schedule.every(1).hours.do(process_recent_files)
+
+    print("Scheduler running every 1 hour. Press CTRL + C to stop.\n")
+
+    while True:
+        schedule.run_pending()
+        time.sleep(5)

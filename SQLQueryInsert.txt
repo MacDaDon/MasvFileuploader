@@ -1,0 +1,91 @@
+import sqlite3
+import mysql.connector
+import schedule
+import time
+
+# Function to transfer data from SQLite to MySQL
+def transfer_data():
+    # Path to the SQLite database
+    db_path = r'\\172.31.14.180\portal_db\db.sqlite3'
+
+    # MySQL connection details
+    mysql_host = "172.31.14.60"
+    mysql_user = "Roney"
+    mysql_password = "fdsdgfdg5285&*("
+    mysql_database = "adlytics"
+
+    try:
+        # Connect to the SQLite database
+        sqlite_connection = sqlite3.connect(db_path)
+        sqlite_cursor = sqlite_connection.cursor()
+        print("Connected to SQLite database successfully.")
+
+        # Connect to the MySQL database
+        mysql_connection = mysql.connector.connect(
+            host=mysql_host,
+            user=mysql_user,
+            password=mysql_password,
+            database=mysql_database
+        )
+        mysql_cursor = mysql_connection.cursor()
+        print("Connected to MySQL database successfully.")
+        
+        lastid = 0
+
+        # Get the last ID from MySQL
+        try:
+            mycursor = mysql_connection.cursor()
+            mycursor.execute("SELECT MAX(id) FROM `adlytics`.`Upload_Portal_log`")
+            lastid_row = mycursor.fetchone()
+            lastid = lastid_row[0] if lastid_row and lastid_row[0] is not None else 0
+            print(f"Last ID in MySQL: {lastid}")
+        finally:
+            mycursor.close()
+
+        # Query to fetch data from the SQLite table
+        sqlite_query = f"SELECT * FROM submissions_complianceupload WHERE id > {lastid};"
+        print(sqlite_query)
+        sqlite_cursor.execute(sqlite_query)
+
+        # Fetch all rows and get column names
+        rows = sqlite_cursor.fetchall()
+        column_names = [description[0] for description in sqlite_cursor.description]
+
+        # Prepare the MySQL INSERT query
+        placeholders = ", ".join(["%s"] * len(column_names))  # Generate %s placeholders for the number of columns
+        mysql_query = f"INSERT IGNORE INTO Upload_Portal_log ({', '.join(column_names)}) VALUES ({placeholders})"
+
+        # Insert rows into the MySQL table
+        for row in rows:
+            mysql_cursor.execute(mysql_query, row)
+
+        # Commit the transaction
+        mysql_connection.commit()
+
+        print(f"Successfully inserted {len(rows)} rows into the MySQL table.")
+
+        # Close the connections
+        sqlite_cursor.close()
+        sqlite_connection.close()
+        mysql_cursor.close()
+        mysql_connection.close()
+        print("Connections closed.")
+
+    except sqlite3.Error as sqlite_error:
+        print(f"SQLite error occurred: {sqlite_error}")
+
+    except mysql.connector.Error as mysql_error:
+        print(f"MySQL error occurred: {mysql_error}")
+
+    except Exception as e:
+        print(f"An unexpected error occurred: {e}")
+
+# Schedule the task to run every 10 minutes
+schedule.every(10).minutes.do(transfer_data)
+
+print("Scheduler is running. Press Ctrl+C to stop.")
+
+# Keep the script running to allow the scheduler to execute tasks
+while True:
+    schedule.run_pending()
+    time.sleep(1)
